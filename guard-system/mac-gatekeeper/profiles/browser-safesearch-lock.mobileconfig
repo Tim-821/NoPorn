@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PayloadContent</key>
+	<array>
+		<!-- 已移除 com.apple.dnsSettings.managed（国内直连海外 AdGuard DoH 会导致全机断网；DNS 净化与分流统一交由 FlClash/Clash 内部处理） -->
+
+		<!-- 1. Chrome 托管策略：强制 SafeSearch、禁用自定义 DoH、禁用隐身模式 -->
+		<dict>
+			<key>PayloadContent</key>
+			<dict>
+				<key>com.google.Chrome</key>
+				<dict>
+					<key>Forced</key>
+					<array>
+						<dict>
+							<key>mcx_preference_settings</key>
+							<dict>
+								<key>ForceGoogleSafeSearch</key>
+								<true/>
+								<key>ForceYouTubeRestrict</key>
+								<integer>1</integer>
+								<key>IncognitoModeAvailability</key>
+								<integer>1</integer>
+								<key>DnsOverHttpsMode</key>
+								<string>off</string>
+								<key>BrowserGuestModeEnabled</key>
+								<false/>
+							</dict>
+						</dict>
+					</array>
+				</dict>
+			</dict>
+			<key>PayloadDisplayName</key>
+			<string>Chrome 安全搜索与防绕过策略</string>
+			<key>PayloadIdentifier</key>
+			<string>com.guard.system.chrome.policy</string>
+			<key>PayloadType</key>
+			<string>com.apple.ManagedClient.preferences</string>
+			<key>PayloadUUID</key>
+			<string>E1A2B3C4-2222-4A22-9000-000000000002</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+		</dict>
+
+		<!-- 2. Microsoft Edge 托管策略：强制 SafeSearch、禁用自定义 DoH、禁用 InPrivate -->
+		<dict>
+			<key>PayloadContent</key>
+			<dict>
+				<key>com.microsoft.Edge</key>
+				<dict>
+					<key>Forced</key>
+					<array>
+						<dict>
+							<key>mcx_preference_settings</key>
+							<dict>
+								<key>ForceGoogleSafeSearch</key>
+								<true/>
+								<key>ForceBingSafeSearch</key>
+								<integer>2</integer>
+								<key>ForceYouTubeRestrict</key>
+								<integer>1</integer>
+								<key>InPrivateModeAvailability</key>
+								<integer>1</integer>
+								<key>DnsOverHttpsMode</key>
+								<string>off</string>
+								<key>BrowserGuestModeEnabled</key>
+								<false/>
+							</dict>
+						</dict>
+					</array>
+				</dict>
+			</dict>
+			<key>PayloadDisplayName</key>
+			<string>Edge 安全搜索与防绕过策略</string>
+			<key>PayloadIdentifier</key>
+			<string>com.guard.system.edge.policy</string>
+			<key>PayloadType</key>
+			<string>com.apple.ManagedClient.preferences</string>
+			<key>PayloadUUID</key>
+			<string>E1A2B3C4-3333-4A33-9000-000000000003</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+		</dict>
+	</array>
+	<key>PayloadDescription</key>
+	<string>仅锁死浏览器安全搜索与禁用浏览器自定义 DoH（不劫持系统底层 DNS，彻底保证国内网络流畅）。</string>
+	<key>PayloadDisplayName</key>
+	<string>Guard System - 浏览器安全锁 (无断网版)</string>
+	<key>PayloadIdentifier</key>
+	<string>com.guard.system.profile.main</string>
+	<key>PayloadOrganization</key>
+	<string>Personal Guard</string>
+	<key>PayloadRemovalDisallowed</key>
+	<true/>
+	<key>PayloadScope</key>
+	<string>System</string>
+	<key>PayloadType</key>
+	<string>Configuration</string>
+	<key>PayloadUUID</key>
+	<string>E1A2B3C4-0000-4A00-9000-000000000000</string>
+	<key>PayloadVersion</key>
+	<integer>1</integer>
+</dict>
+</plist>

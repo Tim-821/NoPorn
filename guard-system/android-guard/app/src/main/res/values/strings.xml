@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Guard</string>
+    <string name="admin_desc">System device policy controller</string>
+    <string name="a11y_label">Guard</string>
+    <string name="a11y_desc">System accessibility protection service</string>
+</resources>
