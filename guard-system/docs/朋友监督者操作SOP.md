@@ -36,7 +36,7 @@
 
 等对方在手机和电脑上**稳定试运行 3 天确认一切日常顺畅**后，做一次最终交接：
 
-1. **接管 Cloudflare 账号**：登录对方提供的 Cloudflare 账号（`enejusux81@gmail.com`），把密码改成只有你知道的密码（顺便确认 API Token 可删掉，防止本地再改审核规则）。
+1. **接管 Cloudflare 账号**：登录对方提供的 Cloudflare 账号（`YOUR-CF-EMAIL`），把密码改成只有你知道的密码（顺便确认 API Token 可删掉，防止本地再改审核规则）。
 2. **远程盲敲修改 Mac 管理员 `guard` 密码**：
    - 电脑装好免费的 **RustDesk**；
    - 让对方切到 Mac 的 `guard` 管理员账号，发给你 RustDesk 连接码；
