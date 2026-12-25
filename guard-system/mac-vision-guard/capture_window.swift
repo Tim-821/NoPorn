@@ -138,6 +138,11 @@ func captureFrontWindow(outPath: String, forceCapture: Bool) {
         return
     }
 
+    if !CGPreflightScreenCaptureAccess() {
+        print("ERR:no_screen_permission")
+        return
+    }
+
     let proc = Process()
     proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
     proc.arguments = ["-x", "-o", "-l", String(bestId), "-t", "jpg", outPath]
@@ -160,9 +165,14 @@ func captureFrontWindow(outPath: String, forceCapture: Bool) {
 func runDaemonSupervisor() {
     // 以 GuardVision.app 自身作为 launchd 根进程启动 Python 引擎，
     // 确保 macOS TCC 录屏权限归属于 com.guard.vision（而不是 python3！）
-    let dir = "/Users/a0000/.gemini/antigravity/scratch/guard-system/mac-vision-guard"
+    let dir = "/usr/local/libexec/guard-vision"
     let py = "\(dir)/.venv/bin/python"
     let script = "\(dir)/mac_vision_guard.py"
+    // 未授权录屏前静默等待（不弹窗、不退出、不拉起 Python 占内存），授权后 15 秒内自动启动视觉引擎
+    while !CGPreflightScreenCaptureAccess() {
+        Thread.sleep(forTimeInterval: 15.0)
+    }
+
     let proc = Process()
     proc.executableURL = URL(fileURLWithPath: py)
     proc.arguments = [script]

@@ -5,8 +5,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val keyStoreFile = File("/Users/a0000/tools/guard-key/guard.jks")
-val keyPassFile = File("/Users/a0000/tools/guard-key/guard-password.txt")
+val keyStoreFile = File("$HOME/tools/guard-key/guard.jks")
+val keyPassFile = File("$HOME/tools/guard-key/guard-password.txt")
 val guardPass = if (keyPassFile.exists()) keyPassFile.readText().trim() else ""
 
 android {
@@ -17,8 +17,8 @@ android {
         applicationId = "com.bulldog.guard"
         minSdk = 26
         targetSdk = 34
-        versionCode = 14
-        versionName = "3.5"
+        versionCode = 15
+        versionName = "3.6"
     }
 
     androidResources {
