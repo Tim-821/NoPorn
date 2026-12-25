@@ -1,10 +1,12 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:fl_clash/common/guard_user_prefs.dart';
+
 const String kDefaultAirportUrl =
     'https://YOUR-AIRPORT/SUBSCRIPTION-URL';
 
-const String kGuardRulesHeader = '# guard-rules-version: 3';
+const String kGuardRulesHeader = '# guard-rules-version: 8';
 
 final _infoNodeRegex = RegExp(
   r'剩余|流量|到期|重置|官网|套餐|网址|过期|联系|群组|公告|更新|订阅|导航',
@@ -21,12 +23,10 @@ typedef GuardClashFetchResult = ({
   String? label,
 });
 
-/// 直连拉取任意机场订阅（强制带 User-Agent: clash.meta），提取真实节点并自动按
-/// 【速度模式（一键最快 + 按国家）】与【纯净模式（固定选死不跳IP + 按国家）】分类，
-/// 同时透传机场响应头中的 subscription-userinfo（已用/总流量/到期日）和订阅名称！
 Future<GuardClashFetchResult> fetchAndBuildGuardClashResult(
   String airportUrl,
 ) async {
+  await GuardPrefsStore.load();
   final resp = await _httpGetClashResponse(airportUrl.trim());
   return (
     yaml: wrapAirportYamlWithGuardRules(resp.body),
@@ -88,9 +88,16 @@ _httpGetClashResponse(String url) async {
   }
 }
 
-/// 从任意 Clash YAML 中提取 proxies 块并保留原始节点定义（零字段丢失），
-/// 同时提取每个节点的 name 做自动地区/纯净分类。
-String wrapAirportYamlWithGuardRules(String rawYaml) {
+/// 从任意 Clash YAML 提取真实节点，并按用户本地 GuardUserPrefs 生成极简高可靠配置：
+/// - 界面仅展示 1 个主分组【节点】（摆出全部节点 + 可选【⚡自选最快】+ 【⚡全部最快】）
+/// - 4 个常用 AI（Antigravity / Gemini / ChatGPT / Claude）自动跳转各自绑定的节点（默认非港原生最快）
+/// - 内置 Cold Turkey 只增不减本地域名黑名单（含 whos.tv）
+/// - 稳定国内/海外分流 DNS（国内 5ms 直连，绝不误杀正常网站；海外走 Cloudflare Family 成人过滤）
+String wrapAirportYamlWithGuardRules(
+  String rawYaml, {
+  GuardUserPrefs? prefs,
+}) {
+  final effectivePrefs = prefs ?? GuardPrefsStore.current;
   final lines = const LineSplitter().convert(rawYaml);
   final proxyBlocks = <({String name, List<String> lines})>[];
 
@@ -149,51 +156,54 @@ String wrapAirportYamlWithGuardRules(String rawYaml) {
   }
 
   final allNames = [for (final b in uniqueBlocks) b.name];
+  final allNameSet = allNames.toSet();
 
   final hkAll = allNames.where((n) => _match(n, r'香港|🇭🇰|\bHK\b|Hong')).toList();
-  final jpAll = allNames.where((n) => _match(n, r'日本|🇯🇵|\bJP\b|Japan|东京|大阪')).toList();
-  final sgAll = allNames.where((n) => _match(n, r'新加坡|狮城|🇸🇬|\bSG\b|Singapore')).toList();
-  final twAll = allNames.where((n) => _match(n, r'台湾|🇹🇼|\bTW\b|Taiwan|台北')).toList();
-  final usAll = allNames.where((n) => _match(n, r'美国|🇺🇸|\bUS\b|United States|洛杉矶|硅谷')).toList();
-  final assignedSpeed = {...hkAll, ...jpAll, ...sgAll, ...twAll, ...usAll};
-  final otherAll = allNames.where((n) => !assignedSpeed.contains(n)).toList();
-
+  final usAll = allNames.where((n) => _match(n, r'美国|🇺🇸|\bUS\b|United')).toList();
+  final jpAll = allNames.where((n) => _match(n, r'日本|🇯🇵|\bJP\b|Japan')).toList();
+  final twAll = allNames.where((n) => _match(n, r'台湾|🇹🇼|\bTW\b|Taiwan')).toList();
+  final nonHkAll = allNames.where((n) => !hkAll.contains(n)).toList();
   final cleanAll = allNames.where((n) => _cleanTagRegex.hasMatch(n)).toList();
-  final usClean = cleanAll.where((n) => _match(n, r'美国|🇺🇸|\bUS\b|United')).toList();
-  final jpClean = cleanAll.where((n) => _match(n, r'日本|🇯🇵|\bJP\b|Japan')).toList();
-  final hkClean = cleanAll.where((n) => _match(n, r'香港|🇭🇰|\bHK\b|Hong')).toList();
-  final twClean = cleanAll.where((n) => _match(n, r'台湾|🇹🇼|\bTW\b|Taiwan')).toList();
-  final assignedClean = {...usClean, ...jpClean, ...hkClean, ...twClean};
-  final otherClean = cleanAll.where((n) => !assignedClean.contains(n)).toList();
-
-  final orderedSpeedNodes = <String>[
-    '⚡ 最快',
-    ...hkAll,
-    ...jpAll,
-    ...sgAll,
-    ...twAll,
-    ...usAll,
-    ...otherAll,
+  // AI 默认池严格优先美/日/台原生节点，绝不混入香港、土耳其、越南等易风控/高延迟地区
+  final primeAiClean = [
+    ...cleanAll.where((n) => usAll.contains(n)),
+    ...cleanAll.where((n) => jpAll.contains(n)),
+    ...cleanAll.where((n) => twAll.contains(n)),
   ];
+  final nonHkClean = cleanAll.where((n) => !hkAll.contains(n)).toList();
+  final aiDefaultPool = primeAiClean.isNotEmpty
+      ? primeAiClean
+      : (nonHkClean.isNotEmpty
+          ? nonHkClean
+          : (nonHkAll.isNotEmpty ? nonHkAll : allNames));
 
-  // 纯净组：美国/日本/台湾原生 IP 优先（严防 AI/Antigravity 撞香港 IP 报 model unavailable）
-  final orderedCleanNodes = <String>[
-    ...usClean,
-    ...jpClean,
-    ...twClean,
-    ...otherClean,
-    ...hkClean,
-  ];
-  if (orderedCleanNodes.isEmpty) {
-    orderedCleanNodes.addAll([
-      ...usAll,
-      ...jpAll,
-      ...sgAll,
-      ...twAll,
-      ...otherAll,
-      ...hkAll,
-    ]);
+  // 用户在节点页多选出来的自选最快组合（仅保留当前订阅中存在的有效节点）
+  final validCustomFast = effectivePrefs.customFastNodes
+      .where((n) => allNameSet.contains(n))
+      .toList();
+  final hasCustomFast = validCustomFast.length >= 2;
+
+  String resolveAiTarget(String aiKey) {
+    final chosen = effectivePrefs.aiTargetFor(aiKey);
+    if (chosen == kAiTargetFollowMain) return kMainGroupName;
+    if (chosen == kCustomFastGroupName && hasCustomFast) {
+      return kCustomFastGroupName;
+    }
+    if (chosen == kAllFastGroupName) return kAllFastGroupName;
+    if (chosen.isNotEmpty && allNameSet.contains(chosen)) return chosen;
+    return kAiAutoGroupName;
   }
+
+  final targetAntigravity = resolveAiTarget('antigravity');
+  final targetGemini = resolveAiTarget('gemini');
+  final targetChatgpt = resolveAiTarget('chatgpt');
+  final targetClaude = resolveAiTarget('claude');
+
+  final mainChoices = <String>[
+    if (hasCustomFast) kCustomFastGroupName,
+    kAllFastGroupName,
+    ...allNames,
+  ];
 
   final buf = StringBuffer();
   buf.writeln('''
@@ -208,28 +218,31 @@ dns:
   enable: true
   listen: 0.0.0.0:1053
   ipv6: false
-  enhanced-mode: redir-host
-  respect-rules: true
-  fallback-lazy-query: true
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  use-hosts: true
+  respect-rules: false
   default-nameserver:
     - 223.5.5.5
     - 119.29.29.29
-  # 机场节点服务器域名永远直连国内 DNS（零循环依赖、秒连节点）
+    - 114.114.114.114
   proxy-server-nameserver:
     - 223.5.5.5
     - 119.29.29.29
-  # DIRECT 出站（所有国内流量）永远走国内高速 DNS，绝不绕海外一毫秒
+    - 114.114.114.114
   direct-nameserver:
     - 223.5.5.5
     - 119.29.29.29
-  # 默认主解析走国内超快 DNS（5ms 返回本省最优 CDN IP），任何国内新 App/新域名天生秒开
+  # 国内 5ms 直连国内 DNS，海外通过 #节点 走代理查询纯 IP Cloudflare Family (1.1.1.3/1.0.0.3)（防国内运营商封1.1.1.3、零循环依赖、实时自动更新过滤成人站）
+  fallback-lazy-query: true
   nameserver:
     - 223.5.5.5
     - 119.29.29.29
-  # 仅当主解析返回非中国 IP 时，才懒加载触发海外 Cloudflare 成人过滤 DNS（DoH + DoT 双通道）
+    - 114.114.114.114
   fallback:
-    - "https://family.cloudflare-dns.com/dns-query#速度"
-    - "tls://1.1.1.3#速度"
+    - "https://1.1.1.3/dns-query#节点"
+    - "tls://1.1.1.3#节点"
+    - "tls://1.0.0.3#节点"
   fallback-filter:
     geoip: true
     geoip-code: CN
@@ -237,17 +250,13 @@ dns:
       - 240.0.0.0/4
       - 0.0.0.0/32
       - 127.0.0.1/32
-  nameserver-policy:
-    "geosite:gfw,category-porn":
-      - "https://family.cloudflare-dns.com/dns-query#速度"
-      - "tls://1.1.1.3#速度"
-    "geosite:cn,private":
-      - 223.5.5.5
-      - 119.29.29.29
   fake-ip-filter:
     - "*.lan"
     - "*.local"
+    - "*.arpa"
     - "bilipc.bilibili.com"
+    - "geosite:cn"
+    - "geosite:private"
 
 proxies:''');
 
@@ -258,74 +267,105 @@ proxies:''');
   }
 
   buf.writeln('\nproxy-groups:');
-  _writeSelectGroup(buf, '速度', orderedSpeedNodes);
-  _writeSelectGroup(buf, '纯净', orderedCleanNodes);
-
-  buf.writeln('  - name: "⚡ 最快"');
-  buf.writeln('    type: url-test');
-  buf.writeln('    hidden: true');
-  buf.writeln('    url: https://www.gstatic.com/generate_204');
-  buf.writeln('    interval: 300');
-  buf.writeln('    tolerance: 50');
-  buf.writeln('    proxies:');
-  for (final n in allNames) {
-    buf.writeln('      - ${_yamlQuote(n)}');
+  _writeSelectGroup(buf, kMainGroupName, mainChoices);
+  if (hasCustomFast) {
+    _writeUrlTestGroup(buf, kCustomFastGroupName, validCustomFast);
   }
+  _writeUrlTestGroup(buf, kAllFastGroupName, allNames);
+  _writeUrlTestGroup(buf, kAiAutoGroupName, aiDefaultPool);
 
+  buf.writeln('\nrules:');
+  buf.writeln('  # [优先级 0] 个人白名单（永不误封）');
+  buf.writeln('  - DOMAIN-KEYWORD,muse,$kMainGroupName');
+  buf.writeln('  # [优先级 1] PikPak 与内置 Cold-Turkey 只增不减自定义黑名单');
+  buf.writeln('  - DOMAIN-KEYWORD,pikpak,REJECT');
+  buf.writeln('  - DOMAIN-SUFFIX,mypikpak.com,REJECT');
+  buf.writeln('  - DOMAIN-SUFFIX,mypikpak.net,REJECT');
+  buf.writeln('  - DOMAIN-SUFFIX,pikpak.me,REJECT');
+  buf.writeln('  - DOMAIN-SUFFIX,pikpakapp.com,REJECT');
+  buf.writeln('  - DOMAIN-SUFFIX,pikpakdrive.com,REJECT');
+  for (final dom in effectivePrefs.blockedDomains) {
+    buf.writeln('  - DOMAIN-SUFFIX,$dom,REJECT');
+  }
   buf.writeln('''
-
-rules:
-  # [最高优先级 0] 个人白名单（绝对永不误封）
-  - DOMAIN-KEYWORD,muse,速度
-  # [最高优先级 1] 封死漏网色情网盘（PikPak 全系域名）
-  - DOMAIN-KEYWORD,pikpak,REJECT
-  - DOMAIN-SUFFIX,mypikpak.com,REJECT
-  - DOMAIN-SUFFIX,mypikpak.net,REJECT
-  - DOMAIN-SUFFIX,pikpak.me,REJECT
-  - DOMAIN-SUFFIX,pikpakapp.com,REJECT
-  - DOMAIN-SUFFIX,pikpakdrive.com,REJECT
-  # [最高优先级 2] 直接连接 0.0.0.0 与官方精准色情库瞬间丢弃
+  # [优先级 2] 实测零误杀核心成人关键词 + 官方精准色情库（与 Clash Verge 方案同源，不靠易死锁的海外 DoH）
+  - DOMAIN-KEYWORD,missav,REJECT
+  - DOMAIN-KEYWORD,supjav,REJECT
+  - DOMAIN-KEYWORD,jable,REJECT
+  - DOMAIN-KEYWORD,javbus,REJECT
+  - DOMAIN-KEYWORD,javdb,REJECT
+  - DOMAIN-KEYWORD,av01,REJECT
+  - DOMAIN-KEYWORD,91porn,REJECT
+  - DOMAIN-KEYWORD,porn,REJECT
+  - DOMAIN-KEYWORD,xvideos,REJECT
+  - DOMAIN-KEYWORD,xhamster,REJECT
+  - DOMAIN-KEYWORD,xnxx,REJECT
+  - DOMAIN-KEYWORD,spankbang,REJECT
+  - DOMAIN-KEYWORD,eporner,REJECT
+  - DOMAIN-KEYWORD,porntrex,REJECT
+  - DOMAIN-KEYWORD,youporn,REJECT
+  - DOMAIN-KEYWORD,redtube,REJECT
+  - DOMAIN-KEYWORD,tube8,REJECT
+  - DOMAIN-KEYWORD,beeg,REJECT
+  - DOMAIN-KEYWORD,tnaflix,REJECT
+  - DOMAIN-KEYWORD,hqporner,REJECT
+  - DOMAIN-KEYWORD,chaturbate,REJECT
+  - DOMAIN-KEYWORD,stripchat,REJECT
+  - DOMAIN-KEYWORD,bongacams,REJECT
+  - DOMAIN-KEYWORD,livejasmin,REJECT
+  - DOMAIN-KEYWORD,onlyfans,REJECT
+  - DOMAIN-KEYWORD,fansly,REJECT
+  - DOMAIN-KEYWORD,nhentai,REJECT
+  - DOMAIN-KEYWORD,hanime,REJECT
+  - DOMAIN-KEYWORD,hentai,REJECT
+  - DOMAIN-KEYWORD,hitomi,REJECT
+  - DOMAIN-KEYWORD,exhentai,REJECT
+  - DOMAIN-KEYWORD,rule34,REJECT
+  - DOMAIN-KEYWORD,danbooru,REJECT
+  - DOMAIN-KEYWORD,gelbooru,REJECT
+  - DOMAIN-KEYWORD,18comic,REJECT
+  - DOMAIN-KEYWORD,jmcomic,REJECT
+  - DOMAIN-KEYWORD,sankaku,REJECT
+  - DOMAIN-KEYWORD,pthc,REJECT
   - IP-CIDR,0.0.0.0/32,REJECT,no-resolve
   - GEOSITE,category-porn,REJECT
-  # 显式路由海外成人过滤 DoH/DoT 走代理，封杀第三方未过滤 DoH 绕过
-  - DOMAIN,family.cloudflare-dns.com,速度
-  - IP-CIDR,1.1.1.3/32,速度,no-resolve
-  - IP-CIDR,1.0.0.3/32,速度,no-resolve
-  - DOMAIN,dns.google,REJECT
-  - DOMAIN,dns.google.com,REJECT
-  - DOMAIN,cloudflare-dns.com,REJECT
-  - DOMAIN,mozilla.cloudflare-dns.com,REJECT
-  - DOMAIN,one.one.one.one,REJECT
-  - DOMAIN,dns.quad9.net,REJECT
-  - DOMAIN,dns.opendns.com,REJECT
-  - DOMAIN-SUFFIX,doh.opendns.com,REJECT
-  # AI 服务与 Antigravity / Google 核心域名全部固定走【纯净】美国/日本原生节点（杜绝香港 IP 报 model unavailable）
-  - DOMAIN-SUFFIX,anthropic.com,纯净
-  - DOMAIN-SUFFIX,claude.ai,纯净
-  - DOMAIN-SUFFIX,claude.com,纯净
-  - DOMAIN-SUFFIX,openai.com,纯净
-  - DOMAIN-SUFFIX,chatgpt.com,纯净
-  - DOMAIN-SUFFIX,oaistatic.com,纯净
-  - DOMAIN-SUFFIX,oaiusercontent.com,纯净
-  - DOMAIN-SUFFIX,gemini.google.com,纯净
-  - DOMAIN-SUFFIX,generativelanguage.googleapis.com,纯净
-  - DOMAIN-SUFFIX,googleapis.com,纯净
-  - DOMAIN-SUFFIX,google.com,纯净
-  - DOMAIN-SUFFIX,gstatic.com,纯净
-  - DOMAIN-SUFFIX,googleusercontent.com,纯净
-  - DOMAIN-SUFFIX,antigravity.google,纯净
-  - DOMAIN-SUFFIX,perplexity.ai,纯净
+  # [自动 AI 分流] 检测到 Antigravity / Gemini / ChatGPT / Claude 自动跳转指定节点
+  - DOMAIN-SUFFIX,antigravity.google,$targetAntigravity
+  - DOMAIN-SUFFIX,cloudcode-pa.googleapis.com,$targetAntigravity
+  - DOMAIN-SUFFIX,daily-cloudcode-pa.googleapis.com,$targetAntigravity
+  - DOMAIN-SUFFIX,antigravity-pa.googleapis.com,$targetAntigravity
+  - DOMAIN-SUFFIX,gemini.google.com,$targetGemini
+  - DOMAIN-SUFFIX,aistudio.google.com,$targetGemini
+  - DOMAIN-SUFFIX,ai.google.dev,$targetGemini
+  - DOMAIN-SUFFIX,deepmind.google,$targetGemini
+  - DOMAIN-SUFFIX,notebooklm.google.com,$targetGemini
+  - DOMAIN-SUFFIX,labs.google,$targetGemini
+  - DOMAIN-SUFFIX,generativelanguage.googleapis.com,$targetGemini
+  - DOMAIN-SUFFIX,googleapis.com,$targetGemini
+  - DOMAIN-SUFFIX,google.com,$targetGemini
+  - DOMAIN-SUFFIX,gstatic.com,$targetGemini
+  - DOMAIN-SUFFIX,googleusercontent.com,$targetGemini
+  - DOMAIN-SUFFIX,openai.com,$targetChatgpt
+  - DOMAIN-SUFFIX,chatgpt.com,$targetChatgpt
+  - DOMAIN-SUFFIX,oaistatic.com,$targetChatgpt
+  - DOMAIN-SUFFIX,oaiusercontent.com,$targetChatgpt
+  - DOMAIN-SUFFIX,sora.com,$targetChatgpt
+  - DOMAIN-SUFFIX,auth0.com,$targetChatgpt
+  - DOMAIN-SUFFIX,anthropic.com,$targetClaude
+  - DOMAIN-SUFFIX,claude.ai,$targetClaude
+  - DOMAIN-SUFFIX,claude.com,$targetClaude
+  - DOMAIN-SUFFIX,claudeusercontent.com,$targetClaude
   # 局域网与 Tailscale（回家连 Immich）直连
   - GEOSITE,private,DIRECT
   - GEOIP,private,DIRECT,no-resolve
   - IP-CIDR,100.64.0.0/10,DIRECT,no-resolve
-  # 一劳永逸国内分流：已知国内域名秒直连 + 所有未收录的国内 CDN/新 App 自动按中国 IP 直连（绝不加 no-resolve！）
+  # 一劳永逸国内分流：已知国内域名秒直连 + 未知国内 CDN/新 App 自动按中国 IP 直连
   - GEOSITE,cn,DIRECT
   - GEOIP,CN,DIRECT
-  # 拦截经海外 Cloudflare Family 解析返回 0.0.0.0 的未知/新冒头成人站点（严防漏给远程节点）
+  # 拦截经海外 Cloudflare Family 解析返回 0.0.0.0 的未知/新冒头成人站点
   - IP-CIDR,0.0.0.0/32,REJECT,no-resolve
-  # 其余海外正常流量全部走【速度】
-  - MATCH,速度
+  # 其余全部海外正常网站走主【节点】
+  - MATCH,$kMainGroupName
 ''');
 
   return buf.toString();
@@ -338,6 +378,21 @@ void _writeSelectGroup(StringBuffer buf, String groupName, List<String> items) {
   buf.writeln('    proxies:');
   for (final item in safeItems.isEmpty ? ['DIRECT'] : safeItems) {
     buf.writeln('      - ${_yamlQuote(item)}');
+  }
+}
+
+void _writeUrlTestGroup(StringBuffer buf, String groupName, List<String> nodes) {
+  buf.writeln('  - name: ${_yamlQuote(groupName)}');
+  buf.writeln('    type: url-test');
+  buf.writeln('    hidden: true');
+  buf.writeln('    lazy: false');
+  buf.writeln('    url: https://www.gstatic.com/generate_204');
+  buf.writeln('    interval: 300');
+  buf.writeln('    timeout: 3000');
+  buf.writeln('    tolerance: 50');
+  buf.writeln('    proxies:');
+  for (final n in nodes) {
+    buf.writeln('      - ${_yamlQuote(n)}');
   }
 }
 

@@ -34,9 +34,46 @@ const HARD_BLOCK_KEYWORDS = [
   "proxifier", "charles", "mitmproxy", "burpsuite"
 ];
 
+const DEFAULT_CUSTOM_BLOCKLIST = [
+  "whos.tv",
+];
+
+const PROTECTED_SAFE_DOMAINS = new Set([
+  "google.com", "googleapis.com", "gstatic.com", "antigravity.google",
+  "apple.com", "icloud.com", "microsoft.com", "github.com",
+  "bilibili.com", "qq.com", "weixin.qq.com", "baidu.com", "alipay.com",
+  "quark.cn", "taobao.com", "jd.com", "zhihu.com", "douyin.com",
+  "cloudflare.com", "ntfy.sh", "anthropic.com", "claude.ai", "openai.com",
+  "chatgpt.com", "edu.cn", "gov.cn", "org.cn", "com.cn", "tailscale.com",
+]);
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+
+    // -1. 健康检查（方便随时实测 Cloudflare Worker 与云端黑名单是否生效）
+    if (url.pathname === "/health" && request.method === "GET") {
+      const list = await getCustomBlocklist(env);
+      return jsonResp({ ok: true, service: "guard-gatekeeper", custom_blocklist_count: list.length });
+    }
+
+    // -0.5. 云端只增不减黑名单（供双端 FlClash rule-providers 定时自动拉取）
+    if (url.pathname === "/blocklist.txt" && request.method === "GET") {
+      const list = await getCustomBlocklist(env);
+      const body = list.map((d) => `+.${d}`).join("\n") + "\n";
+      return new Response(body, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Cache-Control": "no-store",
+        },
+      });
+    }
+
+    // -0.25. 只增不减「一键举报拉黑新网站」网页与提交接口（只能加、不能删！）
+    if (url.pathname === "/report") {
+      return handleReportBlocklist(request, url, env);
+    }
 
     // 0. 托管锁定版 Clash 远端配置（仅持有长随机路径令牌的 FlClash 可拉取）
     if (env.CLASH_CONFIG_TOKEN && url.pathname === `/clash/${env.CLASH_CONFIG_TOKEN}.yaml`) {
@@ -539,4 +576,105 @@ function htmlResp(body, status = 200) {
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+async function getCustomBlocklist(env) {
+  const merged = new Set(DEFAULT_CUSTOM_BLOCKLIST);
+  try {
+    const raw = await env.APPROVAL_KV.get("custom_blocklist_domains");
+    if (raw) {
+      for (const d of JSON.parse(raw)) {
+        if (typeof d === "string" && d.trim()) merged.add(d.trim().toLowerCase());
+      }
+    }
+  } catch {}
+  return [...merged].sort();
+}
+
+function normalizeReportDomain(input) {
+  let s = String(input || "").trim().toLowerCase();
+  if (!s) return null;
+  if (!s.includes("://")) s = "https://" + s;
+  try {
+    const u = new URL(s);
+    let host = u.hostname.replace(/^www\./, "").replace(/\.+$/, "");
+    if (!host.includes(".") || host.length < 4 || host.length > 180) return null;
+    if (!/^[a-z0-9.-]+$/.test(host)) return null;
+    return host;
+  } catch {
+    return null;
+  }
+}
+
+async function handleReportBlocklist(request, url, env) {
+  const list = await getCustomBlocklist(env);
+  if (request.method === "POST") {
+    let rawInput = "";
+    const ct = request.headers.get("Content-Type") || "";
+    if (ct.includes("application/json")) {
+      try {
+        const j = await request.json();
+        rawInput = String(j.domain || j.url || "");
+      } catch {}
+    } else {
+      const form = await request.formData();
+      rawInput = String(form.get("domain") || "");
+    }
+
+    const parts = rawInput.split(/[\s,;]+/).filter(Boolean);
+    const added = [];
+    const skipped = [];
+    const currentSet = new Set(list);
+
+    for (const part of parts.slice(0, 20)) {
+      const dom = normalizeReportDomain(part);
+      if (!dom) {
+        skipped.push(`${part} (格式无效)`);
+        continue;
+      }
+      if (PROTECTED_SAFE_DOMAINS.has(dom) || [...PROTECTED_SAFE_DOMAINS].some((p) => dom.endsWith("." + p))) {
+        skipped.push(`${dom} (受保护核心域名，跳过)`);
+        continue;
+      }
+      if (!currentSet.has(dom)) {
+        currentSet.add(dom);
+        added.push(dom);
+      }
+    }
+
+    if (added.length > 0) {
+      await env.APPROVAL_KV.put("custom_blocklist_domains", JSON.stringify([...currentSet].sort()));
+    }
+
+    if (ct.includes("application/json")) {
+      return jsonResp({ ok: true, added, skipped, total: currentSet.size });
+    }
+
+    const msg = added.length > 0
+      ? `<p style="color:#16a34a;font-weight:600">✅ 已永久加入云端黑名单（只增不减）：${esc(added.join(", "))}</p>`
+      : `<p style="color:#d97706">⚠️ 未新增域名（可能已在黑名单中或格式受限）</p>`;
+    const skipHtml = skipped.length > 0 ? `<p style="font-size:13px;color:#666">忽略项：${esc(skipped.join(" / "))}</p>` : "";
+    return htmlResp(`
+      <div class="card">
+        <h2>🛡️ 云端只增不减黑名单</h2>
+        ${msg}
+        ${skipHtml}
+        <p style="font-size:13px;color:#555">当前云端共拦截 <b>${currentSet.size}</b> 个自定义域名，Mac 与手机 FlClash 将自动同步拉黑。</p>
+        <p><a href="/report" style="color:#2563eb;text-decoration:none;font-weight:600">← 继续举报下一个网址</a></p>
+      </div>
+    `);
+  }
+
+  return htmlResp(`
+    <div class="card">
+      <h2>🛡️ 一键举报拉黑新网站</h2>
+      <p style="font-size:13px;color:#555">发现任何漏网的新网址直接粘贴提交，2 秒同步到电脑与手机 <b>FlClash</b> 永久拉黑。<br>本接口<b>只增不减</b>，无法在此删除任何已拉黑域名。</p>
+      <form method="POST" style="display:flex;flex-direction:column;gap:12px;margin-top:14px">
+        <input name="domain" placeholder="粘贴网址或域名，如 https://whos.tv 或 example.com" required
+          style="padding:12px;border:1px solid #d1d5db;border-radius:10px;font-size:15px" />
+        <button type="submit" style="background:#dc2626;color:#fff">🚫 永久加入云端黑名单</button>
+      </form>
+      <p style="font-size:12px;color:#6b7280;margin-top:16px">当前已生效自定义拉黑数：<b>${list.length}</b>（含 whos.tv 等）</p>
+    </div>
+  `);
 }

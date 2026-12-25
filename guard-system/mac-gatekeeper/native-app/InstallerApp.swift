@@ -38,7 +38,7 @@ class GuardHUDController: NSWindowController {
         win.center()
         super.init(window: win)
         setupUI()
-        showIdleMode()
+        configureIdleUI()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -140,7 +140,7 @@ class GuardHUDController: NSWindowController {
         doneButton.isHidden = true
     }
 
-    func showIdleMode() {
+    func configureIdleUI() {
         cancelRunningProcess()
         currentFilePath = nil
         titleLabel.stringValue = "Guard 守护助手"
@@ -152,6 +152,10 @@ class GuardHUDController: NSWindowController {
         pickInstallBtn.isHidden = false
         pickUninstallBtn.isHidden = false
         fixDnsBtn.isHidden = false
+    }
+
+    func showIdleMode() {
+        configureIdleUI()
         bringToFront()
     }
 

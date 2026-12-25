@@ -17,8 +17,8 @@ android {
         applicationId = "com.bulldog.guard"
         minSdk = 26
         targetSdk = 34
-        versionCode = 11
-        versionName = "3.2"
+        versionCode = 14
+        versionName = "3.5"
     }
 
     androidResources {

@@ -2,6 +2,7 @@ package com.bulldog.guard
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.util.Log
 import org.tensorflow.lite.Interpreter
 import java.io.FileInputStream
@@ -63,20 +64,42 @@ class NsfwClassifier(context: Context) {
 
     @Synchronized
     fun classify(screenshot: Bitmap): Float {
+        val w = screenshot.width
+        val h = screenshot.height
+        if (w <= 0 || h <= 0) return 0f
+        // 默认裁掉顶部状态栏(6%)和底部导航条(8%)，聚焦主内容画面
+        val topCrop = (h * 0.06f).toInt().coerceIn(0, h / 4)
+        val cropHeight = (h * 0.86f).toInt().coerceIn(1, h - topCrop)
+        return classifyRegion(screenshot, Rect(0, topCrop, w, topCrop + cropHeight))
+    }
+
+    /**
+     * 对截屏中的指定矩形区域（应用真实窗口、动态视频区域或中心缩放区域）进行裁剪放大到 224x224 推理。
+     */
+    @Synchronized
+    fun classifyRegion(screenshot: Bitmap, region: Rect): Float {
         if (closed) return 0f
 
         val w = screenshot.width
         val h = screenshot.height
         if (w <= 0 || h <= 0) return 0f
 
-        // 裁掉顶部状态栏(6%)和底部导航条(8%)，聚焦主内容画面
-        val topCrop = (h * 0.06f).toInt().coerceIn(0, h / 4)
-        val cropHeight = (h * 0.86f).toInt().coerceIn(1, h - topCrop)
+        val left = region.left.coerceIn(0, w - 1)
+        val top = region.top.coerceIn(0, h - 1)
+        val right = region.right.coerceIn(left + 1, w)
+        val bottom = region.bottom.coerceIn(top + 1, h)
+        val cropW = right - left
+        val cropH = bottom - top
+        if (cropW < 16 || cropH < 16) return 0f
 
         var cropped: Bitmap? = null
         var scaled: Bitmap? = null
         try {
-            cropped = Bitmap.createBitmap(screenshot, 0, topCrop, w, cropHeight)
+            cropped = if (left == 0 && top == 0 && cropW == w && cropH == h) {
+                screenshot
+            } else {
+                Bitmap.createBitmap(screenshot, left, top, cropW, cropH)
+            }
             scaled = Bitmap.createScaledBitmap(cropped, INPUT_SIZE, INPUT_SIZE, true)
             scaled.getPixels(pixels, 0, INPUT_SIZE, 0, 0, INPUT_SIZE, INPUT_SIZE)
 

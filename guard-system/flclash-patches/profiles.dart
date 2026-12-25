@@ -57,7 +57,37 @@ class ProfilesAction extends _$ProfilesAction {
     return _core.validateConfigWithData(data);
   }
 
+  Future<void> rebuildGuardProfileNow({String? selectMainProxy}) async {
+    await GuardPrefsStore.load();
+    final currentId = ref.read(currentProfileIdProvider);
+    if (currentId == null) return;
+    final profile = ref.read(profilesProvider).getProfile(currentId);
+    if (profile == null || profile.type == ProfileType.custom) return;
+    final path = await appPath.getProfilePath(profile.id.toString());
+    final file = File(path);
+    if (!await file.exists()) return;
+    final raw = await file.readAsString();
+    final upgraded = wrapAirportYamlWithGuardRules(raw);
+    await profile.saveFile(
+      utf8.encode(upgraded),
+      validate: (p, k) => _core.validateProfile(p, k),
+    );
+    touchProfile(currentId);
+    if (selectMainProxy != null && selectMainProxy.isNotEmpty) {
+      updateCurrentSelectedMap(kMainGroupName, selectMainProxy);
+    }
+    ref
+        .read(setupActionProvider.notifier)
+        .applyProfileDebounce(silence: true, force: true);
+    if (selectMainProxy != null && selectMainProxy.isNotEmpty) {
+      ref
+          .read(proxiesActionProvider.notifier)
+          .changeProxyDebounce(kMainGroupName, selectMainProxy);
+    }
+  }
+
   Future<void> autoUpdateProfiles() async {
+    await GuardPrefsStore.load();
     // Guard Locked Edition: 若检测到本地旧版规则（无最新 kGuardRulesHeader 标记），
     // 自动离线原地重套最新分流/DNS规则并热加载，无需用户手动点刷新！
     for (final id in [
